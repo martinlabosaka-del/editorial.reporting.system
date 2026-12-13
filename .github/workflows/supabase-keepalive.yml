@@ -1,0 +1,66 @@
+# ========================================
+# Supabase 無料プランの一時停止を防ぐ定期アクセス
+# ========================================
+#
+# Supabase の無料プランは「1週間のDBアクティビティが少なすぎる」と
+# 一時停止されます。お盆・年末年始などアプリが使われない時期でも
+# 止まらないよう、1日3回、実際のテーブルに読み取りクエリを流します。
+#
+# ■ 注意
+#   Supabase 公式は「1日数回のリクエストで通常は足りるが保証はしない」
+#   としています。確実に止めたくない場合は Pro プランが必要です。
+#
+# ■ 使う Secret
+#   SUPABASE_DB_URL（db-migrate.yml と同じもの。追加登録は不要）
+#   読み取り（SELECT）しかしないので、データは変更しません。
+#
+# ■ 失敗したとき
+#   スケジュール実行が失敗すると GitHub からメールが届きます。
+#   「接続できない」で失敗した場合は、すでに一時停止されている可能性が
+#   高いので、Supabase ダッシュボードから再開してください。
+#
+# ■ GitHub 側の60日ルール
+#   公開リポジトリでは、60日間コミットが無いとスケジュール実行が
+#   自動で無効化されます。最後のステップでこのワークフロー自身を
+#   「有効化」し直して延命を試みていますが、確実ではありません。
+#   無効化される前に GitHub からメールが来るので、来たら Actions 画面で
+#   「Enable workflow」を押すか、何か1コミットしてください。
+# ========================================
+
+name: Supabase keep-alive
+
+on:
+  schedule:
+    # UTC表記。日本時間の 9:17 / 15:17 / 21:17
+    # （毎時0分は混雑して遅れやすいので少しずらしています）
+    - cron: '17 0,6,12 * * *'
+  # Actions 画面から手動で動作確認する用
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write   # 最後の「有効化し直し」ステップで使う
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: DBに読み取りクエリを送る
+        # psql は ubuntu-latest に最初から入っています
+        run: |
+          psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 -c "
+            SELECT
+              (SELECT count(*) FROM public.projects) AS projects,
+              (SELECT count(*) FROM public.users)    AS users,
+              now()                                  AS checked_at;
+          "
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+
+      # 60日ルールで無効化されるのを遅らせる試み。失敗しても本体には影響しない
+      - name: ワークフローを有効化し直す
+        continue-on-error: true
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
