@@ -81,39 +81,39 @@ async function showDashboard() {
  * ダッシュボードデータ読み込み
  */
 async function loadDashboard(user) {
-  // 2026年の範囲を設定
+  // 今年の範囲（承認済・納品済の「今年の実績」を数えるときだけ使う）
   const currentYear = new Date().getFullYear();
   const yearStart = `${currentYear}-01-01`;
   const yearEnd = `${currentYear}-12-31`;
 
   console.log('=== ダッシュボードデータ取得開始 ===');
-  console.log('対象期間:', yearStart, '〜', yearEnd);
+  console.log('実績の対象期間:', yearStart, '〜', yearEnd);
+
+  // 進行中の案件（編集中・申請中・差戻・承認待ち）は納品予定日で絞り込まない。
+  // 以前は今年納品分に限定していたため、
+  //  ・年をまたいで翌年1月以降に納品する案件
+  //  ・納品予定日が未入力の案件（新規登録では任意項目）
+  // がダッシュボードに表示されず、対応漏れの原因になっていた。
 
   // 編集中の案件を取得（draft）
   const editingResult = await searchProjects({
     main_editor: user.user_id,
-    status: 'draft',
-    delivery_date_from: yearStart,
-    delivery_date_to: yearEnd
+    status: 'draft'
   });
 
   // 申請中の案件を取得（submitted）
   const submittedResult = await searchProjects({
     main_editor: user.user_id,
-    status: 'submitted',
-    delivery_date_from: yearStart,
-    delivery_date_to: yearEnd
+    status: 'submitted'
   });
 
   // 差戻の案件を取得（rejected）
   const rejectedResult = await searchProjects({
     main_editor: user.user_id,
-    status: 'rejected',
-    delivery_date_from: yearStart,
-    delivery_date_to: yearEnd
+    status: 'rejected'
   });
 
-  // 承認済の案件を取得（leader_approved, executive_approved）
+  // 承認済の案件を取得（leader_approved, executive_approved）今年納品分
   const approvedResult = await searchProjects({
     main_editor: user.user_id,
     status: ['leader_approved', 'executive_approved'],
@@ -128,9 +128,7 @@ async function loadDashboard(user) {
   let pendingApprovalsResult = { success: true, data: [] };
   if (user.role === 'leader' || user.role === 'executive') {
     pendingApprovalsResult = await searchProjects({
-      status: 'submitted',
-      delivery_date_from: yearStart,
-      delivery_date_to: yearEnd
+      status: 'submitted'
     });
   }
 

@@ -8,7 +8,8 @@ let cachedMasterData = {
   users: [],
   genres: [],
   technologies: [],
-  estimateItems: [],
+  // 作業項目（統一リスト）。見積内訳・編集時間の両方で使う。
+  // 旧リスト estimate_items は 028 で廃止したため読み込まない
   editItems: [],
   affiliations: [],
   teams: []
@@ -18,12 +19,11 @@ let cachedMasterData = {
  * マスタデータを読み込み
  */
 async function loadMasterData() {
-  const [clients, users, genres, techs, estimateItems, editItems, affiliations, teams] = await Promise.all([
+  const [clients, users, genres, techs, editItems, affiliations, teams] = await Promise.all([
     getClients(),
     getUsers(),
     getGenres(),
     getTechnologies(),
-    getEstimateItems(),
     getEditItems(),
     getAffiliations(),
     getTeams()
@@ -37,7 +37,6 @@ async function loadMasterData() {
   }
   if (genres.success) cachedMasterData.genres = genres.data;
   if (techs.success) cachedMasterData.technologies = techs.data;
-  if (estimateItems.success) cachedMasterData.estimateItems = estimateItems.data;
   if (editItems.success) cachedMasterData.editItems = editItems.data;
   if (affiliations.success) cachedMasterData.affiliations = affiliations.data;
   if (teams.success) cachedMasterData.teams = teams.data;
@@ -402,6 +401,18 @@ async function handleProjectSubmit() {
   showMessage('project-reg-message', '登録中...', 'success');
 
   const result = await saveProject(projectData);
+
+  if (result.success && result.breakdown_error) {
+    // 案件は登録できたが内訳が欠けている。目標時間の根拠になるため必ず知らせる
+    document.getElementById('pdf-upload-status').textContent = '';
+    alert(
+      '案件は登録しましたが、編集費内訳の保存に失敗しました。\n' +
+      'お手数ですが「案件詳細登録」から編集費内訳を確認・入力し直してください。\n\n' +
+      '詳細: ' + result.breakdown_error
+    );
+    showDashboard();
+    return;
+  }
 
   if (result.success) {
     showMessage('project-reg-message', result.message, 'success');

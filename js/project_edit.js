@@ -287,8 +287,11 @@ async function showProjectEditScreen(projectId) {
   if (project.estimate_breakdown && project.estimate_breakdown.length > 0) {
     project.estimate_breakdown.forEach(item => {
       // edit_item_idとamountを持つオブジェクトを渡す
+      // 旧項目（028で無効化）の行でも消えないよう、項目名と時給も渡す
       const rowData = {
         edit_item_id: item.edit_item ? item.edit_item.edit_item_id : item.edit_item_id,
+        edit_item_name: item.edit_item ? item.edit_item.edit_item_name : '',
+        hourly_rate: item.edit_item ? item.edit_item.hourly_rate : 0,
         amount: item.amount
       };
       addEditEstimateRow(rowData);
@@ -563,6 +566,14 @@ function addEditEstimateRow(data = null) {
     optionsHtml += `<option value="${item.edit_item_id}" data-rate="${item.hourly_rate}" ${selected}>${escapeHtml(item.edit_item_name)}</option>`;
   });
 
+  // 過去の案件で、今は無効になった旧項目が使われている場合は選択肢に残す。
+  // 残さないと選択が空になり、保存時にその行が消えて目標時間が変わってしまう。
+  const isInactiveItem = data && data.edit_item_id &&
+    !cachedMasterData.editItems.some(item => item.edit_item_id === data.edit_item_id);
+  if (isInactiveItem) {
+    optionsHtml += `<option value="${data.edit_item_id}" data-rate="${data.hourly_rate || 0}" selected>${escapeHtml(data.edit_item_name || data.edit_item_id)}（旧）</option>`;
+  }
+
   rowDiv.innerHTML = `
     <select class="estimate-item" onchange="calculateEditEstimateTotal()">
       ${optionsHtml}
@@ -693,8 +704,9 @@ function addEditTimeRowInEdit() {
   row.style.cssText = 'display: grid; grid-template-columns: 150px 200px 60px 60px 1fr 80px; gap: 10px; margin-bottom: 10px; align-items: center;';
 
   let itemOptions = '<option value="">選択してください</option>';
-  cachedMasterData.estimateItems.forEach(item => {
-    itemOptions += `<option value="${item.estimate_item_id}">${escapeHtml(item.estimate_item_name)}</option>`;
+  // 作業項目は見積内訳と同じ統一リスト（edit_items）
+  cachedMasterData.editItems.forEach(item => {
+    itemOptions += `<option value="${item.edit_item_id}">${escapeHtml(item.edit_item_name)}</option>`;
   });
 
   row.innerHTML = `
@@ -770,8 +782,9 @@ async function saveProjectEdit() {
 
   // 通常保存時は基本項目のみチェック（案件名、納期、メイン編集者）
   if (!projectName || !deliveryDate || !mainEditor) {
-    alert('案件名、納期、メイン編集者は必須項目です。');
-    return;
+    const message = '案件名、納期、メイン編集者は必須項目です。';
+    alert(message);
+    return { success: false, message, notified: true };
   }
 
   // サブ編集者
@@ -812,19 +825,34 @@ async function saveProjectEdit() {
   );
 
   // 追加編集時間
+  // 項目未選択・時間0の行を黙って捨てると、入力したつもりの時間が保存されない。
+  // 何か入力のある行が不完全なら保存を止める（未入力のままの行は無視する）。
   const newEditTimes = [];
+  let incompleteEditTimeRows = 0;
   const editTimeRows = document.querySelectorAll('#edit-time-add-section .edit-time-add-row');
   editTimeRows.forEach(row => {
     const date = row.querySelector('.edit-time-date').value;
     const itemId = row.querySelector('.edit-time-item').value;
-    const hours = parseInt(row.querySelector('.edit-time-hours').value) || 0;
-    const minutes = parseInt(row.querySelector('.edit-time-minutes').value) || 0;
+    const hoursText = row.querySelector('.edit-time-hours').value;
+    const minutesText = row.querySelector('.edit-time-minutes').value;
+    const hours = parseInt(hoursText) || 0;
+    const minutes = parseInt(minutesText) || 0;
     const totalMinutes = (hours * 60) + minutes;
     const memo = row.querySelector('.edit-time-memo').value;
     if (date && itemId && totalMinutes > 0) {
-      newEditTimes.push({ date, estimate_item_id: itemId, edit_time: totalMinutes, memo });
+      newEditTimes.push({ date, edit_item_id: itemId, edit_time: totalMinutes, memo });
+    } else if (itemId || hoursText || minutesText || memo.trim()) {
+      incompleteEditTimeRows++;
     }
   });
+
+  if (incompleteEditTimeRows > 0) {
+    const message =
+      `編集時間追加に、入力が不完全な行が${incompleteEditTimeRows}件あります。\n` +
+      '作業日・項目・時間（0分より長く）をすべて入力するか、不要な行は削除してください。';
+    alert(message);
+    return { success: false, message, notified: true };
+  }
 
   // PDFファイル
   const pdfFile = document.getElementById('edit-pdf-file').files[0];
@@ -899,6 +927,40 @@ async function saveProjectEdit() {
   ]);
 
   if (result.success) {
+    if (result.breakdown_error) {
+      // 目標時間の根拠になる内訳が欠けた状態で申請させない
+      const message = '編集費内訳の保存に失敗しました: ' + result.breakdown_error;
+      alert(
+        '案件は保存しましたが、編集費内訳の保存に失敗しました。\n' +
+        'お手数ですが、編集費内訳を確認して入力し直してください。' +
+        (result.edit_time_error ? '\n\nあわせて、追加した編集時間も保存されていません。入力し直してください。' : '') +
+        '\n\n詳細: ' + result.breakdown_error
+      );
+      showProjectDetail(projectId);
+      return { success: false, message, notified: true };
+    }
+
+    if (result.edit_time_error) {
+      // 案件本体は保存済みだが、追加した編集時間は1件も保存されていない（一括挿入のため）。
+      // 画面を再表示すると入力内容が消えるので、入力し直せるよう内容を書き出して知らせる。
+      // 申請に進むと時間を入力できなくなるため、申請も止める。
+      const lostRows = newEditTimes.map(t => {
+        const item = cachedMasterData.editItems.find(i => i.edit_item_id === t.edit_item_id);
+        return `・${t.date}　${item ? item.edit_item_name : t.edit_item_id}　` +
+          `${Math.floor(t.edit_time / 60)}時間${t.edit_time % 60}分` +
+          (t.memo ? `（${t.memo}）` : '');
+      }).join('\n');
+      const message = '追加した編集時間の保存に失敗しました: ' + result.edit_time_error;
+      alert(
+        '案件は保存しましたが、追加した編集時間は保存されていません。\n' +
+        'お手数ですが、以下の内容を入力し直してください。\n\n' +
+        lostRows + '\n\n' +
+        '詳細: ' + result.edit_time_error
+      );
+      showProjectDetail(projectId);
+      return { success: false, message, notified: true };
+    }
+
     if (milestoneResult && milestoneResult.success) {
       alert('案件を保存しました。');
     } else {
@@ -957,7 +1019,10 @@ async function submitProjectToLeader() {
   const saveResult = await saveProjectEdit();
 
   if (!saveResult || !saveResult.success) {
-    alert('保存に失敗しました: ' + (saveResult?.message || '不明なエラー'));
+    // saveProjectEdit 側で既に理由を表示している場合は重ねて出さない
+    if (!saveResult?.notified) {
+      alert('保存に失敗しました: ' + (saveResult?.message || '不明なエラー'));
+    }
     return;
   }
 

@@ -366,8 +366,9 @@ function addEditHistoryRowToProject(btn) {
   historyRow.className = 'edit-history-row';
 
   let editItemsHtml = '<option value="">選択してください</option>';
-  cachedMasterData.estimateItems.forEach(item => {
-    editItemsHtml += `<option value="${item.estimate_item_id}">${escapeHtml(item.estimate_item_name)}</option>`;
+  // 作業項目は見積内訳と同じ統一リスト（edit_items）
+  cachedMasterData.editItems.forEach(item => {
+    editItemsHtml += `<option value="${item.edit_item_id}">${escapeHtml(item.edit_item_name)}</option>`;
   });
 
   historyRow.innerHTML = `
@@ -473,7 +474,7 @@ async function handleEditTimeSubmit() {
       const decimalHours = totalMinutes / 60;
 
       editHistory.push({
-        estimate_item_id: editItemId,
+        edit_item_id: editItemId,
         edit_hours: decimalHours,
         edit_memo: editMemo
       });

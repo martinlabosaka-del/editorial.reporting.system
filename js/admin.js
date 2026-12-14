@@ -5,20 +5,61 @@
 // 管理画面用のマスタデータキャッシュ
 let adminMasterData = {
   affiliations: [],
-  teams: []
+  teams: [],
+  teamLeaders: []
 };
 
 /**
  * 管理画面用マスタデータ読み込み
  */
 async function loadAdminMasterData() {
-  const [affiliations, teams] = await Promise.all([
+  const [affiliations, teams, teamLeaders] = await Promise.all([
     getAffiliations(),
-    getTeams()
+    getTeams(),
+    getTeamLeaders()
   ]);
 
   if (affiliations.success) adminMasterData.affiliations = affiliations.data;
   if (teams.success) adminMasterData.teams = teams.data;
+  adminMasterData.teamLeaders = teamLeaders.success ? teamLeaders.data : [];
+}
+
+/**
+ * チーム一覧の「リーダー」欄のHTML
+ * @param {Object} team - teams の行
+ * @param {Array} leaderCandidates - リーダーにできるユーザー（リーダー・役員）
+ */
+function renderTeamLeadersCell(team, leaderCandidates) {
+  const leaders = adminMasterData.teamLeaders.filter(tl => tl.team_id === team.id);
+  const assignedIds = leaders.map(tl => tl.user_id);
+
+  const chips = leaders.length > 0
+    ? leaders.map(tl => `
+        <span style="display: inline-flex; align-items: center; gap: 4px; background: #e8f5e9; border-radius: 12px; padding: 2px 8px; margin: 2px; font-size: 13px;">
+          ${escapeHtml(tl.user_name)}
+          <button type="button" title="外す" style="border: none; background: none; cursor: pointer; color: #c62828; font-size: 14px; padding: 0;"
+            onclick="handleRemoveTeamLeader('${tl.id}', '${escapeHtml(tl.user_name)}', '${escapeHtml(team.team_name)}')">×</button>
+        </span>
+      `).join('')
+    : '<span style="color: #c62828; font-size: 13px;">未設定</span>';
+
+  const options = leaderCandidates
+    .filter(u => !assignedIds.includes(u.id))
+    .map(u => `<option value="${u.id}">${escapeHtml(u.name)}</option>`)
+    .join('');
+
+  return `
+    <div>${chips}</div>
+    ${options ? `
+      <div style="display: flex; gap: 6px; margin-top: 6px;">
+        <select id="team-leader-select-${team.id}" style="flex: 1; padding: 4px;">
+          <option value="">リーダーを追加...</option>
+          ${options}
+        </select>
+        <button type="button" class="btn btn-primary btn-sm" onclick="handleAddTeamLeader('${team.id}')">追加</button>
+      </div>
+    ` : ''}
+  `;
 }
 
 /**
@@ -68,6 +109,11 @@ async function showAdminScreen() {
     `<option value="${t.id}">${escapeHtml(t.team_name)}</option>`
   ).join('');
 
+  // チームのリーダーにできるのは、有効なリーダー・役員
+  const leaderCandidates = users.filter(u =>
+    u.is_active !== false && (u.role === 'leader' || u.role === 'executive')
+  );
+
   const html = `
     <div class="card">
       <h2>ユーザー管理</h2>
@@ -76,6 +122,7 @@ async function showAdminScreen() {
       <div style="margin-bottom: 20px; display: flex; gap: 10px;">
         <button class="btn btn-primary" onclick="showAddUserModal()">+ 新規ユーザー追加</button>
         <button class="btn btn-secondary" onclick="showMasterManagement()">所属・チーム管理</button>
+        <button class="btn btn-secondary" onclick="showWorkItemManagement()">作業項目管理</button>
       </div>
 
       <div style="overflow-x: auto;">
@@ -316,11 +363,12 @@ async function showAdminScreen() {
         <div id="team-list">
           ${adminMasterData.teams.length > 0 ?
             `<table class="results-table" style="margin-top: 0;">
-              <thead><tr><th>チーム名</th><th style="width: 80px;">操作</th></tr></thead>
+              <thead><tr><th>チーム名</th><th>リーダー（複数可）</th><th style="width: 80px;">操作</th></tr></thead>
               <tbody>
                 ${adminMasterData.teams.map(t => `
                   <tr>
                     <td>${escapeHtml(t.team_name)}</td>
+                    <td>${renderTeamLeadersCell(t, leaderCandidates)}</td>
                     <td><button class="btn btn-danger btn-sm" onclick="handleDeleteTeam('${t.id}', '${escapeHtml(t.team_name)}')">削除</button></td>
                   </tr>
                 `).join('')}
@@ -409,6 +457,182 @@ async function handleAddTeam() {
     }, 1000);
   } else {
     showMessage('master-management-message', result.message, 'error');
+  }
+}
+
+/**
+ * チームにリーダーを追加
+ */
+async function handleAddTeamLeader(teamId) {
+  const select = document.getElementById(`team-leader-select-${teamId}`);
+  const userId = select ? select.value : '';
+  if (!userId) {
+    showMessage('master-management-message', '追加するリーダーを選択してください', 'error');
+    return;
+  }
+
+  showMessage('master-management-message', '追加中...', 'success');
+  const result = await addTeamLeader(teamId, userId);
+
+  if (result.success) {
+    await refreshMasterManagement(result.message);
+  } else {
+    showMessage('master-management-message', result.message, 'error');
+  }
+}
+
+/**
+ * チームからリーダーを外す
+ */
+async function handleRemoveTeamLeader(teamLeaderId, userName, teamName) {
+  if (!confirm(`「${teamName}」のリーダーから「${userName}」を外しますか？`)) return;
+
+  showMessage('master-management-message', '更新中...', 'success');
+  const result = await removeTeamLeader(teamLeaderId);
+
+  if (result.success) {
+    await refreshMasterManagement(result.message);
+  } else {
+    showMessage('master-management-message', result.message, 'error');
+  }
+}
+
+/**
+ * 管理画面を描き直し、所属・チーム管理を開いたままにする
+ * （リーダーを続けて設定するたびにモーダルが閉じると手間なので）
+ */
+async function refreshMasterManagement(message) {
+  await showAdminScreen();
+  showMasterManagement();
+  showMessage('master-management-message', message, 'success');
+}
+
+// ========================================
+// 作業項目管理（見積内訳・編集時間で使う統一リスト）
+// ========================================
+
+/**
+ * 作業項目管理モーダル表示
+ * 開くたびに最新の一覧を読み込む
+ */
+async function showWorkItemManagement() {
+  let modal = document.getElementById('work-item-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'work-item-modal';
+    modal.className = 'modal';
+    document.getElementById('admin-screen').appendChild(modal);
+  }
+
+  modal.innerHTML = `
+    <div class="modal-content" style="max-width: 860px;">
+      <span class="close" onclick="closeWorkItemManagement()">&times;</span>
+      <h2>作業項目管理</h2>
+      <p style="color: #666; font-size: 13px; margin-bottom: 15px;">
+        見積内訳と編集時間の入力で共通に使う項目です。<br>
+        時給は編集目標時間（見積金額 ÷ 時給）の計算に使います。
+        時給を変えても<strong>既存案件の目標時間は変わりません</strong>
+        （その案件の見積内訳を保存し直したときに新しい時給で計算されます）。<br>
+        使わなくなった項目は削除せず「無効」にしてください（過去の案件が参照しているため）。
+      </p>
+      <div id="work-item-list"><p style="color: #999;">読み込み中...</p></div>
+      <div id="work-item-message"></div>
+      <div class="btn-group" style="margin-top: 20px;">
+        <button type="button" class="btn btn-secondary" onclick="closeWorkItemManagement()">閉じる</button>
+      </div>
+    </div>
+  `;
+  modal.style.display = 'block';
+
+  const result = await getAllEditItems();
+  const list = document.getElementById('work-item-list');
+
+  if (!result.success) {
+    list.innerHTML = `<div class="message error">${escapeHtml(result.message)}</div>`;
+    return;
+  }
+
+  const items = result.data || [];
+  const nextOrder = items.filter(i => i.is_active).reduce((max, i) => Math.max(max, i.display_order || 0), 0) + 1;
+  const inputStyle = 'width: 100%; padding: 6px; border: 1px solid #ddd; border-radius: 4px;';
+
+  const rowHtml = item => `
+    <tr data-item-id="${item.id}" style="${item.is_active ? '' : 'background: #f5f5f5; color: #999;'}">
+      <td><input type="number" class="wi-order" value="${item.display_order}" style="${inputStyle}"></td>
+      <td><input type="text" class="wi-name" value="${escapeHtml(item.edit_item_name)}" style="${inputStyle}"></td>
+      <td><input type="number" class="wi-rate" value="${item.hourly_rate}" min="1" step="1" style="${inputStyle}"></td>
+      <td style="text-align: center;"><input type="checkbox" class="wi-active" ${item.is_active ? 'checked' : ''}></td>
+      <td><button type="button" class="btn btn-primary btn-sm" onclick="handleSaveWorkItem(this)">保存</button></td>
+    </tr>
+  `;
+
+  list.innerHTML = `
+    <table class="results-table" style="margin-top: 0;">
+      <thead>
+        <tr>
+          <th style="width: 70px;">表示順</th>
+          <th>項目名</th>
+          <th style="width: 110px;">時給（円）</th>
+          <th style="width: 60px;">有効</th>
+          <th style="width: 70px;"></th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items.map(rowHtml).join('')}
+        <tr data-item-id="" style="background: #f1f8e9;">
+          <td><input type="number" class="wi-order" value="${nextOrder}" style="${inputStyle}"></td>
+          <td><input type="text" class="wi-name" placeholder="新しい項目名" style="${inputStyle}"></td>
+          <td><input type="number" class="wi-rate" placeholder="例：3000" min="1" step="1" style="${inputStyle}"></td>
+          <td style="text-align: center;"><input type="checkbox" class="wi-active" checked></td>
+          <td><button type="button" class="btn btn-primary btn-sm" onclick="handleSaveWorkItem(this)">追加</button></td>
+        </tr>
+      </tbody>
+    </table>
+  `;
+}
+
+/**
+ * 作業項目管理モーダル閉じる
+ */
+function closeWorkItemManagement() {
+  const modal = document.getElementById('work-item-modal');
+  if (modal) modal.style.display = 'none';
+}
+
+/**
+ * 作業項目の保存（追加・更新）
+ */
+async function handleSaveWorkItem(button) {
+  const row = button.closest('tr');
+  const id = row.dataset.itemId || null;
+  const name = row.querySelector('.wi-name').value.trim();
+  const rate = Number(row.querySelector('.wi-rate').value);
+  const order = parseInt(row.querySelector('.wi-order').value, 10);
+
+  if (!name) {
+    showMessage('work-item-message', '項目名を入力してください', 'error');
+    return;
+  }
+  // 時給0は目標時間が計算できなくなる（その項目の金額が目標時間に入らない）ため許可しない
+  if (!rate || rate <= 0) {
+    showMessage('work-item-message', '時給は1円以上で入力してください', 'error');
+    return;
+  }
+
+  showMessage('work-item-message', '保存中...', 'success');
+  const result = await saveEditItem({
+    id,
+    edit_item_name: name,
+    hourly_rate: rate,
+    display_order: Number.isNaN(order) ? 0 : order,
+    is_active: row.querySelector('.wi-active').checked
+  });
+
+  if (result.success) {
+    await showWorkItemManagement();
+    showMessage('work-item-message', result.message, 'success');
+  } else {
+    showMessage('work-item-message', result.message, 'error');
   }
 }
 

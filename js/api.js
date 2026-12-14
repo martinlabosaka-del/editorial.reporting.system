@@ -253,28 +253,8 @@ async function getTechnologies() {
 }
 
 /**
- * 見積項目一覧取得
- */
-async function getEstimateItems() {
-  try {
-    const { data, error } = await supabase
-      .from('estimate_items')
-      .select('*')
-      .eq('is_active', true)
-      .order('display_order');
-
-    if (error) {
-      return handleSupabaseError(error, 'getEstimateItems');
-    }
-
-    return createSuccessResponse(data);
-  } catch (error) {
-    return handleSupabaseError(error, 'getEstimateItems');
-  }
-}
-
-/**
- * 編集項目一覧取得
+ * 作業項目一覧取得（統一リスト。見積内訳・編集時間の両方で使う）
+ * 旧リスト estimate_items は 028 で廃止した
  */
 async function getEditItems() {
   try {
@@ -291,6 +271,83 @@ async function getEditItems() {
     return createSuccessResponse(data);
   } catch (error) {
     return handleSupabaseError(error, 'getEditItems');
+  }
+}
+
+/**
+ * 作業項目一覧取得（管理画面用。無効な項目も含む）
+ */
+async function getAllEditItems() {
+  try {
+    const { data, error } = await supabase
+      .from('edit_items')
+      .select('*')
+      .order('is_active', { ascending: false })
+      .order('display_order');
+
+    if (error) {
+      return handleSupabaseError(error, 'getAllEditItems');
+    }
+
+    return createSuccessResponse(data);
+  } catch (error) {
+    return handleSupabaseError(error, 'getAllEditItems');
+  }
+}
+
+/**
+ * 作業項目の追加・更新（管理者のみ。RLSで制限）
+ * 時給を変えると、以後に見積内訳を保存した案件の目標時間が新しい時給で計算される。
+ * 既存案件の目標時間は自動では変わらない。
+ *
+ * @param {Object} item - { id?(UUID), edit_item_name, hourly_rate, display_order, is_active }
+ */
+async function saveEditItem(item) {
+  try {
+    const values = {
+      edit_item_name: item.edit_item_name,
+      hourly_rate: item.hourly_rate,
+      display_order: item.display_order,
+      is_active: item.is_active
+    };
+
+    if (item.id) {
+      const { data, error } = await supabase
+        .from('edit_items')
+        .update(values)
+        .eq('id', item.id)
+        .select();
+
+      if (error) return handleSupabaseError(error, 'saveEditItem');
+      // RLSで更新が許可されないと、エラーではなく0件更新になる
+      if (!data || data.length === 0) {
+        return { success: false, message: '更新できませんでした（権限がない可能性があります）' };
+      }
+      return createSuccessResponse(data[0], '作業項目を更新しました');
+    }
+
+    // 新規: ITEM-xxx の連番を振る
+    const { data: existing, error: listError } = await supabase
+      .from('edit_items')
+      .select('edit_item_id')
+      .like('edit_item_id', 'ITEM-%');
+
+    if (listError) return handleSupabaseError(listError, 'saveEditItem');
+
+    const maxNumber = (existing || []).reduce((max, row) => {
+      const n = parseInt(String(row.edit_item_id).replace('ITEM-', ''), 10);
+      return Number.isNaN(n) ? max : Math.max(max, n);
+    }, 0);
+
+    const { data, error } = await supabase
+      .from('edit_items')
+      .insert({ ...values, edit_item_id: 'ITEM-' + String(maxNumber + 1).padStart(3, '0') })
+      .select();
+
+    if (error) return handleSupabaseError(error, 'saveEditItem');
+    return createSuccessResponse(data[0], '作業項目を追加しました');
+  } catch (error) {
+    return handleSupabaseError(error, 'saveEditItem');
   }
 }
 
@@ -336,6 +393,76 @@ async function getTeams() {
     return createSuccessResponse(data);
   } catch (error) {
     return createSuccessResponse([]);
+  }
+}
+
+/**
+ * チームリーダー一覧取得（1チームに複数、1人が複数チーム兼務可）
+ * @returns {Promise} data: [{ id, team_id, user_id, user_name }]
+ */
+async function getTeamLeaders() {
+  try {
+    const { data, error } = await supabase
+      .from('team_leaders')
+      .select('id, team_id, user_id, user:users(name)');
+
+    if (error) {
+      return handleSupabaseError(error, 'getTeamLeaders');
+    }
+
+    return createSuccessResponse((data || []).map(row => ({
+      id: row.id,
+      team_id: row.team_id,
+      user_id: row.user_id,
+      user_name: row.user?.name || ''
+    })));
+  } catch (error) {
+    return handleSupabaseError(error, 'getTeamLeaders');
+  }
+}
+
+/**
+ * チームにリーダーを追加（管理者のみ。RLSで制限）
+ * @param {string} teamUuid - teams.id
+ * @param {string} userUuid - users.id
+ */
+async function addTeamLeader(teamUuid, userUuid) {
+  try {
+    const { error } = await supabase
+      .from('team_leaders')
+      .insert({ team_id: teamUuid, user_id: userUuid });
+
+    if (error) {
+      if (error.code === '23505') {
+        return { success: false, message: 'このリーダーは既にこのチームに登録されています' };
+      }
+      return handleSupabaseError(error, 'addTeamLeader');
+    }
+
+    return createSuccessResponse(null, 'リーダーを追加しました');
+  } catch (error) {
+    return handleSupabaseError(error, 'addTeamLeader');
+  }
+}
+
+/**
+ * チームからリーダーを外す（管理者のみ。RLSで制限）
+ * @param {string} teamLeaderId - team_leaders.id
+ */
+async function removeTeamLeader(teamLeaderId) {
+  try {
+    const { error } = await supabase
+      .from('team_leaders')
+      .delete()
+      .eq('id', teamLeaderId);
+
+    if (error) {
+      return handleSupabaseError(error, 'removeTeamLeader');
+    }
+
+    return createSuccessResponse(null, 'リーダーを外しました');
+  } catch (error) {
+    return handleSupabaseError(error, 'removeTeamLeader');
   }
 }
 
@@ -1216,36 +1343,115 @@ async function saveProject(projectData) {
     }
 
     // 見積内訳を保存
+    // 失敗しても案件本体は保存済みなので、例外にせず結果に載せて画面で知らせる。
+    let breakdownError = null;
     if (projectData.estimate_breakdown && projectData.estimate_breakdown.length > 0) {
-      for (const item of projectData.estimate_breakdown) {
-        // edit_item_idをUUIDに変換
-        let editItemUuid = item.estimate_item_id;
-        if (item.estimate_item_id && typeof item.estimate_item_id === 'string' && !item.estimate_item_id.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)) {
-          const { data: editItem } = await supabase
-            .from('edit_items')
-            .select('id')
-            .eq('edit_item_id', item.estimate_item_id)
-            .single();
-          if (editItem) editItemUuid = editItem.id;
-        }
+      breakdownError = await replaceEstimateBreakdown(data.id, projectData.estimate_breakdown, false);
+    }
 
-        // breakdown_id生成
-        const { data: breakdownId } = await supabase.rpc('generate_breakdown_id');
+    const response = createSuccessResponse(data, 'プロジェクトを保存しました');
+    if (breakdownError) {
+      response.breakdown_error = breakdownError;
+    }
+    return response;
+  } catch (error) {
+    return handleSupabaseError(error, 'saveProject');
+  }
+}
 
-        await supabase
-          .from('estimate_breakdown')
-          .insert({
-            breakdown_id: breakdownId,
-            project_id: data.id,
-            edit_item_id: editItemUuid,
-            amount: item.amount
-          });
+/**
+ * 案件の見積内訳を保存する（新規登録・更新の共通処理）
+ * 目標時間は内訳から計算するため、内訳が欠けると評価の数字がずれる。
+ * 以前は失敗をconsoleに出すだけで、保存できていなくても「保存しました」と表示していた。
+ *
+ * 項目の解決（TEXT ID → UUID）は削除より前に済ませる。
+ * 項目が見つからない時点で止めれば、既存の内訳を消したまま終わることがない。
+ *
+ * @param {string} projectUuid - projects.id
+ * @param {Array<{estimate_item_id, amount}>} breakdown - estimate_item_id は edit_items の ID（命名が逆転している点に注意）
+ * @param {boolean} deleteExisting - 既存の内訳を削除してから登録するか
+ * @returns {Promise<string|null>} 失敗時はエラーメッセージ、成功時はnull
+ */
+async function replaceEstimateBreakdown(projectUuid, breakdown, deleteExisting) {
+  try {
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const items = breakdown || [];
+
+    // 1. 項目IDをまとめて解決
+    const textIds = [...new Set(
+      items.map(i => i.estimate_item_id).filter(id => id && !uuidPattern.test(id))
+    )];
+    const uuidByTextId = {};
+
+    if (textIds.length > 0) {
+      const { data: editItems, error: itemError } = await supabase
+        .from('edit_items')
+        .select('id, edit_item_id')
+        .in('edit_item_id', textIds);
+
+      if (itemError) {
+        console.error('edit_items取得エラー:', itemError);
+        return '見積項目の取得に失敗しました（見積内訳は変更されていません）';
+      }
+
+      (editItems || []).forEach(item => {
+        uuidByTextId[item.edit_item_id] = item.id;
+      });
+    }
+
+    const rows = [];
+    for (const item of items) {
+      const itemUuid = uuidPattern.test(item.estimate_item_id || '')
+        ? item.estimate_item_id
+        : uuidByTextId[item.estimate_item_id];
+
+      if (!itemUuid) {
+        return `見積項目が見つかりません: ${item.estimate_item_id}（見積内訳は変更されていません）`;
+      }
+      rows.push({ edit_item_id: itemUuid, amount: item.amount });
+    }
+
+    // 2. 既存の内訳を削除
+    if (deleteExisting) {
+      const { error: deleteError } = await supabase
+        .from('estimate_breakdown')
+        .delete()
+        .eq('project_id', projectUuid);
+
+      if (deleteError) {
+        console.error('見積内訳削除エラー:', deleteError);
+        return '既存の見積内訳の削除に失敗しました（見積内訳は変更されていません）';
       }
     }
 
-    return createSuccessResponse(data, 'プロジェクトを保存しました');
+    // 3. 登録（generate_breakdown_id は既存の最大値から採番するため、1行ずつ順に挿入する）
+    for (let index = 0; index < rows.length; index++) {
+      const { data: breakdownId, error: rpcError } = await supabase.rpc('generate_breakdown_id');
+
+      if (rpcError || !breakdownId) {
+        console.error('generate_breakdown_id エラー:', rpcError);
+        return `見積内訳の登録に失敗しました（${index}/${rows.length}件まで登録済み）`;
+      }
+
+      const { error: insertError } = await supabase
+        .from('estimate_breakdown')
+        .insert({
+          breakdown_id: breakdownId,
+          project_id: projectUuid,
+          edit_item_id: rows[index].edit_item_id,
+          amount: rows[index].amount
+        });
+
+      if (insertError) {
+        console.error('estimate_breakdown挿入エラー:', insertError);
+        return `見積内訳の登録に失敗しました（${index}/${rows.length}件まで登録済み）: ${insertError.message}`;
+      }
+    }
+
+    return null;
   } catch (error) {
-    return handleSupabaseError(error, 'saveProject');
+    console.error('replaceEstimateBreakdown エラー:', error);
+    return error.message || '見積内訳の保存中にエラーが発生しました';
   }
 }
 
@@ -1426,142 +1632,19 @@ async function updateProject(projectData) {
     // 見積内訳を更新（既存を削除して再登録）
     // 内訳が空になった場合も削除は行う。ここで抜けると、再計算した目標時間が0なのに
     // 内訳の行だけが残り、画面の表示と目標時間が食い違う。
-    console.log('見積内訳データ:', projectData.estimate_breakdown);
+    // 失敗しても案件本体は保存済みなので、例外にせず結果に載せて画面で知らせる。
+    let breakdownError = null;
     if (hasBreakdown) {
-      // 既存の見積内訳を削除
-      const { error: deleteError } = await supabase
-        .from('estimate_breakdown')
-        .delete()
-        .eq('project_id', updatedProject.id);
-
-      if (deleteError) {
-        console.error('見積内訳削除エラー:', deleteError);
-      } else {
-        console.log('見積内訳削除成功');
-      }
-
-      // 新しい見積内訳を登録
-      for (const item of projectData.estimate_breakdown) {
-        console.log('処理中の見積内訳:', item);
-
-        // edit_item_idをUUIDに変換
-        let editItemUuid = item.estimate_item_id;
-        console.log('元のedit_item_id:', item.estimate_item_id);
-
-        if (item.estimate_item_id && typeof item.estimate_item_id === 'string' && !item.estimate_item_id.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)) {
-          console.log('UUIDではないため変換開始:', item.estimate_item_id);
-
-          const { data: editItems, error: editItemError } = await supabase
-            .from('edit_items')
-            .select('id')
-            .eq('edit_item_id', item.estimate_item_id);
-
-          console.log('edit_items検索結果:', editItems);
-          console.log('edit_items検索エラー:', editItemError);
-
-          if (editItemError) {
-            console.error('edit_item取得エラー:', editItemError);
-            continue;
-          }
-
-          if (editItems && editItems.length > 0) {
-            editItemUuid = editItems[0].id;
-            console.log('変換後のUUID:', editItemUuid);
-          } else {
-            console.error('edit_itemが見つかりません:', item.estimate_item_id);
-            continue;
-          }
-        }
-
-        console.log('最終的なedit_item_id (UUID):', editItemUuid);
-
-        const { data: breakdownId } = await supabase.rpc('generate_breakdown_id');
-        console.log('生成されたbreakdown_id:', breakdownId);
-
-        const { error: insertError } = await supabase
-          .from('estimate_breakdown')
-          .insert({
-            breakdown_id: breakdownId,
-            project_id: updatedProject.id,
-            edit_item_id: editItemUuid,
-            amount: item.amount
-          });
-
-        if (insertError) {
-          console.error('estimate_breakdown挿入エラー:', insertError);
-        } else {
-          console.log('estimate_breakdown挿入成功');
-        }
-      }
+      breakdownError = await replaceEstimateBreakdown(updatedProject.id, projectData.estimate_breakdown, true);
     }
 
     // 編集時間を登録（新規追加分）
-    console.log('編集時間データ:', projectData.new_edit_times);
+    // 案件本体の更新は済んでいるため、ここでの失敗は例外にせず結果に載せて返す。
+    // 画面側で必ず利用者に知らせる（以前は失敗をconsoleに出すだけで、
+    // 入力した時間が保存されないまま「保存しました」と表示されていた）。
+    let editTimeError = null;
     if (projectData.new_edit_times && projectData.new_edit_times.length > 0) {
-      // 現在のユーザーのUUIDを取得
-      const currentUser = getCurrentUser();
-      const editorUuid = currentUser.id;
-      console.log('編集者UUID:', editorUuid);
-
-      for (const editTime of projectData.new_edit_times) {
-        console.log('処理中の編集時間:', editTime);
-
-        // estimate_item_idをUUIDに変換
-        let estimateItemUuid = editTime.estimate_item_id;
-        console.log('元のestimate_item_id:', editTime.estimate_item_id);
-
-        if (editTime.estimate_item_id && typeof editTime.estimate_item_id === 'string' && !editTime.estimate_item_id.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)) {
-          console.log('UUIDではないため変換開始:', editTime.estimate_item_id);
-
-          const { data: estimateItems, error: estimateItemError } = await supabase
-            .from('estimate_items')
-            .select('id')
-            .eq('estimate_item_id', editTime.estimate_item_id);
-
-          console.log('estimate_items検索結果:', estimateItems);
-          console.log('estimate_items検索エラー:', estimateItemError);
-
-          if (estimateItemError) {
-            console.error('estimate_item取得エラー:', estimateItemError);
-            continue;
-          }
-
-          if (estimateItems && estimateItems.length > 0) {
-            estimateItemUuid = estimateItems[0].id;
-            console.log('変換後のUUID:', estimateItemUuid);
-          } else {
-            console.error('estimate_itemが見つかりません:', editTime.estimate_item_id);
-            continue;
-          }
-        }
-
-        console.log('最終的なestimate_item_id (UUID):', estimateItemUuid);
-
-        // history_idを生成
-        const { data: timeId, error: rpcError } = await supabase.rpc('generate_time_id');
-
-        if (rpcError) {
-          console.error('generate_time_id エラー:', rpcError);
-          continue;
-        }
-
-        // edit_historyに挿入
-        const { error: insertError } = await supabase
-          .from('edit_history')
-          .insert({
-            history_id: timeId,
-            project_id: updatedProject.id,
-            estimate_item: estimateItemUuid,
-            editor: editorUuid,
-            date: editTime.date,
-            edit_time: editTime.edit_time,
-            memo: editTime.memo || null
-          });
-
-        if (insertError) {
-          console.error('edit_history挿入エラー:', insertError);
-        }
-      }
+      editTimeError = await insertNewEditTimes(updatedProject.id, projectData.new_edit_times);
     }
 
     // 完成品URLを更新（既存を削除して再登録）
@@ -1586,7 +1669,14 @@ async function updateProject(projectData) {
       }
     }
 
-    return createSuccessResponse(updatedProject, 'プロジェクトを更新しました');
+    const response = createSuccessResponse(updatedProject, 'プロジェクトを更新しました');
+    if (editTimeError) {
+      response.edit_time_error = editTimeError;
+    }
+    if (breakdownError) {
+      response.breakdown_error = breakdownError;
+    }
+    return response;
   } catch (error) {
     return handleSupabaseError(error, 'updateProject');
   }
@@ -1832,20 +1922,27 @@ async function getProjectDetail(projectId) {
     project.estimate_breakdown = breakdown || [];
 
     // 編集時間履歴を取得
-    const { data: editHistory } = await supabase
+    // 取得に失敗した場合はエラーにする。黙って空にすると実働時間が0と表示され、
+    // 目標との差（評価の主軸）が誤って見えてしまう
+    const { data: editHistory, error: editHistoryError } = await supabase
       .from('edit_history')
       .select(`
         *,
+        edit_item_data:edit_items!edit_item(*),
         estimate_item_data:estimate_items!estimate_item(*),
         editor_user:users!editor(*)
       `)
       .eq('project_id', project.id)
       .order('date', { ascending: false });
 
+    if (editHistoryError) throw editHistoryError;
+
     // 編集時間履歴のデータを平坦化
+    // 028 以降の記録は edit_item（統一リスト）、それより前は estimate_item（旧リスト）を持つ
     project.edit_history = (editHistory || []).map(h => ({
       ...h,
-      edit_item_name: h.estimate_item_data?.estimate_item_name || '-',
+      edit_item_name: h.edit_item_data?.edit_item_name
+        || (h.estimate_item_data ? `${h.estimate_item_data.estimate_item_name}（旧）` : '-'),
       editor_name: h.editor_user?.name || '-'
     }));
 
@@ -1966,7 +2063,7 @@ async function saveLeaderEvaluation(evaluationData) {
     // project_idからUUIDと assigned_leader を取得
     const { data: project, error: projectError } = await supabase
       .from('projects')
-      .select('id, assigned_leader, status')
+      .select('id, assigned_leader, status, main_editor')
       .eq('project_id', evaluationData.project_id)
       .single();
 
@@ -1974,6 +2071,31 @@ async function saveLeaderEvaluation(evaluationData) {
     console.log('projectError:', projectError);
 
     if (projectError) throw projectError;
+
+    // 評価を集計できる形で leader_evaluation に保存する（1案件1行、再評価は上書き）。
+    // 案件の状態を変える前に保存する：ここで失敗すれば承認も行わず、
+    // 「承認されたのに評価が残っていない」状態を作らない。
+    const evaluator = getCurrentUser();
+    const evaluation = evaluationData.evaluation || {};
+    const { error: evaluationError } = await supabase
+      .from('leader_evaluation')
+      .upsert({
+        evaluation_id: `EVAL-${evaluationData.project_id}`,
+        project_id: project.id,
+        evaluated_user: project.main_editor,
+        decision: evaluationData.status === 'leader_approved' ? 'approved' : 'rejected',
+        score_technical: evaluation.score_technical || null,
+        score_attitude: evaluation.score_attitude || null,
+        required_skills_tech: evaluation.required_skills_tech || null,
+        required_skills_attitude: evaluation.required_skills_attitude || null,
+        training_content_tech: evaluation.training_content_tech || null,
+        training_content_attitude: evaluation.training_content_attitude || null,
+        other_notes: evaluation.other_notes || null,
+        created_by: evaluator ? evaluator.id : null,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'project_id' });
+
+    if (evaluationError) throw evaluationError;
 
     // 更新データを準備
     const updateData = {
@@ -2014,6 +2136,37 @@ async function saveLeaderEvaluation(evaluationData) {
   } catch (error) {
     console.error('saveLeaderEvaluation error:', error);
     return handleSupabaseError(error, 'saveLeaderEvaluation');
+  }
+}
+
+/**
+ * 案件の上長評価（点数など）を取得
+ * leader_evaluation はRLSでリーダー・役員しか読めない。
+ * それ以外のユーザーや、評価がまだ無い案件では data が null になる。
+ *
+ * @param {string} projectId - 案件番号（PRJ-...）
+ */
+async function getLeaderEvaluation(projectId) {
+  try {
+    const { data: project, error: projectError } = await supabase
+      .from('projects')
+      .select('id')
+      .eq('project_id', projectId)
+      .single();
+
+    if (projectError) throw projectError;
+
+    const { data, error } = await supabase
+      .from('leader_evaluation')
+      .select('*')
+      .eq('project_id', project.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    return createSuccessResponse(data);
+  } catch (error) {
+    return handleSupabaseError(error, 'getLeaderEvaluation');
   }
 }
 
@@ -2089,15 +2242,15 @@ async function saveEditTime(editTimeData) {
 
       // 各編集履歴を処理
       for (const history of projectEdit.edit_history) {
-        // estimate_item_idをUUIDに変換
-        const { data: estimateItem } = await supabase
-          .from('estimate_items')
+        // 作業項目（edit_items の edit_item_id）をUUIDに変換
+        const { data: editItem } = await supabase
+          .from('edit_items')
           .select('id')
-          .eq('estimate_item_id', history.estimate_item_id)
+          .eq('edit_item_id', history.edit_item_id)
           .single();
 
-        if (!estimateItem) {
-          return { success: false, message: `編集項目が見つかりません: ${history.estimate_item_id}` };
+        if (!editItem) {
+          return { success: false, message: `作業項目が見つかりません: ${history.edit_item_id}` };
         }
 
         // 編集時間を分単位に変換（edit_hoursは10進数の時間）
@@ -2108,7 +2261,7 @@ async function saveEditTime(editTimeData) {
           project_id: project.id,
           date: editTimeData.edit_date,
           editor: editorUuid,
-          estimate_item: estimateItem.id,
+          edit_item: editItem.id,
           edit_time: editTimeMinutes,
           memo: history.edit_memo || null
         });
@@ -2119,17 +2272,100 @@ async function saveEditTime(editTimeData) {
       return { success: false, message: '登録する編集時間がありません' };
     }
 
-    // 一括挿入（history_idが他ユーザーと衝突した場合は採番からやり直す）
+    return await insertEditHistoryRows(allHistories);
+  } catch (error) {
+    return handleSupabaseError(error, 'saveEditTime');
+  }
+}
+
+/**
+ * 案件詳細登録画面で追加された編集時間を保存
+ * 編集時間登録画面（saveEditTime）と同じ一括挿入を使う。
+ * 1件でも項目が解決できなければ1件も保存しない（一部だけ入って
+ * 何が残ったか分からなくなるのを防ぎ、全件を入力し直せばよい状態にする）。
+ *
+ * @param {string} projectUuid - projects.id
+ * @param {Array<{date, edit_item_id, edit_time, memo}>} editTimes - edit_item_id は edit_items の ID、edit_timeは分単位
+ * @returns {Promise<string|null>} 失敗時はエラーメッセージ、成功時はnull
+ */
+async function insertNewEditTimes(projectUuid, editTimes) {
+  try {
+    const currentUser = getCurrentUser();
+    if (!currentUser) {
+      return 'ユーザー情報が取得できません';
+    }
+
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    // edit_item_id（TEXT）をUUIDに変換する。まとめて1回で引く
+    const textIds = [...new Set(
+      editTimes.map(t => t.edit_item_id).filter(id => id && !uuidPattern.test(id))
+    )];
+    const uuidByTextId = {};
+
+    if (textIds.length > 0) {
+      const { data: items, error: itemError } = await supabase
+        .from('edit_items')
+        .select('id, edit_item_id')
+        .in('edit_item_id', textIds);
+
+      if (itemError) {
+        console.error('edit_items取得エラー:', itemError);
+        return '作業項目の取得に失敗しました';
+      }
+
+      (items || []).forEach(item => {
+        uuidByTextId[item.edit_item_id] = item.id;
+      });
+    }
+
+    const rows = [];
+    for (const editTime of editTimes) {
+      const itemUuid = uuidPattern.test(editTime.edit_item_id || '')
+        ? editTime.edit_item_id
+        : uuidByTextId[editTime.edit_item_id];
+
+      if (!itemUuid) {
+        return `作業項目が見つかりません: ${editTime.edit_item_id}`;
+      }
+
+      rows.push({
+        project_id: projectUuid,
+        date: editTime.date,
+        editor: currentUser.id,
+        edit_item: itemUuid,
+        edit_time: editTime.edit_time,
+        memo: editTime.memo || null
+      });
+    }
+
+    const result = await insertEditHistoryRows(rows);
+    return result.success ? null : result.message;
+  } catch (error) {
+    console.error('insertNewEditTimes エラー:', error);
+    return error.message || '編集時間の保存中にエラーが発生しました';
+  }
+}
+
+/**
+ * edit_historyへ一括挿入する（history_idは挿入直前にまとめて採番）
+ * 一括insertなので、失敗時は1件も保存されない。
+ * history_idが他ユーザーと衝突した場合は採番からやり直す。
+ *
+ * @param {Array} histories - history_idを除いたedit_historyの行
+ */
+async function insertEditHistoryRows(histories) {
+  try {
     let lastError = null;
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      const historyIds = await generateHistoryIds(allHistories.length);
+      const historyIds = await generateHistoryIds(histories.length);
 
       if (!historyIds) {
         return { success: false, message: 'history_idの生成に失敗しました' };
       }
 
-      const rows = allHistories.map((history, index) => ({
+      const rows = histories.map((history, index) => ({
         history_id: historyIds[index],
         ...history
       }));
@@ -2151,9 +2387,9 @@ async function saveEditTime(editTimeData) {
       }
     }
 
-    return handleSupabaseError(lastError, 'saveEditTime');
+    return handleSupabaseError(lastError, 'insertEditHistoryRows');
   } catch (error) {
-    return handleSupabaseError(error, 'saveEditTime');
+    return handleSupabaseError(error, 'insertEditHistoryRows');
   }
 }
 

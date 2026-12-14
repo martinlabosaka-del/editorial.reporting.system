@@ -160,9 +160,10 @@ async function showApprovalDetail(projectId) {
 
   showLoading('approval-detail-screen');
 
-  const [result, milestonesResult] = await Promise.all([
+  const [result, milestonesResult, evaluationResult] = await Promise.all([
     getProjectForApproval(projectId),
-    getProjectMilestones(projectId)
+    getProjectMilestones(projectId),
+    getLeaderEvaluation(projectId)
   ]);
 
   if (!result.success) {
@@ -172,6 +173,8 @@ async function showApprovalDetail(projectId) {
 
   const project = result.data;
   const milestones = milestonesResult.success ? milestonesResult.data : [];
+  // リーダー・役員以外はRLSで取得できないため null になる
+  const evaluation = evaluationResult.success ? evaluationResult.data : null;
   const user = getCurrentUser();
 
   // 承認・差戻しボタンの表示制御
@@ -436,6 +439,20 @@ async function showApprovalDetail(projectId) {
         <div style="background: #fff3cd; padding: 20px; border-radius: 8px; margin: 20px 0; border: 2px solid #ffc107;">
           <h3 style="margin-bottom: 15px; color: #333; border-bottom: 2px solid #ffc107; padding-bottom: 5px;">上長評価</h3>
 
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
+            <div class="form-group">
+              <label>技術面の評価 <span style="color: red;">*</span>（承認時は必須）</label>
+              <select id="score-technical">${createEvaluationScoreOptions()}</select>
+            </div>
+            <div class="form-group">
+              <label>対応面の評価 <span style="color: red;">*</span>（承認時は必須）</label>
+              <select id="score-attitude">${createEvaluationScoreOptions()}</select>
+            </div>
+          </div>
+          <p style="margin: -5px 0 15px; font-size: 12px; color: #666;">
+            評価はリーダー・役員だけが見られます（編集者本人には表示されません）。
+          </p>
+
           <div class="form-group">
             <label>①本案件を終えて感じた編集者に必要な要素・技術面</label>
             <textarea id="editor-technical-comment" rows="4" placeholder="例：aftereffectのアニメーション"></textarea>
@@ -476,6 +493,7 @@ async function showApprovalDetail(projectId) {
         ${project.leader_comment ? `
           <div style="background: #f9f9f9; padding: 20px; border-radius: 8px; margin: 20px 0;">
             <h3 style="margin-bottom: 15px; color: #333; border-bottom: 2px solid #4CAF50; padding-bottom: 5px;">上長からの評価</h3>
+            ${renderEvaluationScores(evaluation)}
             <div style="padding: 8px; background: white; border: 1px solid #ddd; border-radius: 4px; min-height: 60px; white-space: pre-wrap;">${escapeHtml(project.leader_comment)}</div>
           </div>
         ` : ''}
@@ -533,43 +551,87 @@ function renderEditHistoryTable(editHistory) {
   return html;
 }
 
+// ========================================
+// 上長評価（点数）
+// ========================================
+
 /**
- * 承認処理
+ * 評価の段階（1〜5）の目安
+ * 承認者ごとに基準がぶれると評価として比べられないため、画面に目安を出す。
  */
-async function handleApprove(projectId) {
-  const confirmed = confirm('この案件を承認しますか?');
-  if (!confirmed) return;
+const EVALUATION_SCORE_LABELS = {
+  1: '1：多くの指導・手直しが必要',
+  2: '2：一部に指導・手直しが必要',
+  3: '3：おおむね自力でやり切れた（標準）',
+  4: '4：期待以上の出来',
+  5: '5：他の編集者の手本になる'
+};
 
-  // 上長からのフィードバックを取得
-  const leaderFeedback = document.getElementById('leader-feedback')?.value || '';
+function createEvaluationScoreOptions() {
+  let html = '<option value="">選択してください</option>';
+  Object.keys(EVALUATION_SCORE_LABELS).forEach(score => {
+    html += `<option value="${score}">${EVALUATION_SCORE_LABELS[score]}</option>`;
+  });
+  return html;
+}
 
-  // 全ての評価コメントを取得
-  const editorTechnical = document.getElementById('editor-technical-comment')?.value || '';
-  const editorResponse = document.getElementById('editor-response-comment')?.value || '';
-  const educationTechnical = document.getElementById('education-technical-comment')?.value || '';
-  const educationResponse = document.getElementById('education-response-comment')?.value || '';
-  const otherComments = document.getElementById('other-comments')?.value || '';
+/**
+ * 保存済みの点数を表示（リーダー・役員向け）
+ */
+function renderEvaluationScores(evaluation) {
+  if (!evaluation || (!evaluation.score_technical && !evaluation.score_attitude)) {
+    return '';
+  }
+  const label = score => (score ? escapeHtml(EVALUATION_SCORE_LABELS[score] || String(score)) : '-');
+  return `
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 15px;">
+      <div><strong>技術面:</strong> ${label(evaluation.score_technical)}</div>
+      <div><strong>対応面:</strong> ${label(evaluation.score_attitude)}</div>
+    </div>
+  `;
+}
 
-  // コメントを1つにまとめる
-  const leaderComment = `①本案件を終えて感じた編集者に必要な要素
-技術面: ${editorTechnical}
-対応面: ${editorResponse}
+/**
+ * 承認画面の評価入力を集める（承認・差戻し共通）
+ */
+function collectEvaluationInput() {
+  const value = id => document.getElementById(id)?.value || '';
 
-②編集者に必要な教育内容
-技術面: ${educationTechnical}
-対応面: ${educationResponse}
-
-③その他気づいた点など
-${otherComments}`;
-
-  const evaluationData = {
-    project_id: projectId,
-    status: 'leader_approved',
-    leader_comment: leaderComment,
-    leader_message: leaderFeedback
+  const evaluation = {
+    score_technical: parseInt(value('score-technical')) || null,
+    score_attitude: parseInt(value('score-attitude')) || null,
+    required_skills_tech: value('editor-technical-comment'),
+    required_skills_attitude: value('editor-response-comment'),
+    training_content_tech: value('education-technical-comment'),
+    training_content_attitude: value('education-response-comment'),
+    other_notes: value('other-comments')
   };
 
-  showMessage('approval-message', '承認処理中...', 'success');
+  // スタッフの「上長からのフィードバック」画面が表示する文章。
+  // 表示を変えないよう、従来と同じ形式で連結したものも保存する。
+  const leaderComment = `①本案件を終えて感じた編集者に必要な要素
+技術面: ${evaluation.required_skills_tech}
+対応面: ${evaluation.required_skills_attitude}
+
+②編集者に必要な教育内容
+技術面: ${evaluation.training_content_tech}
+対応面: ${evaluation.training_content_attitude}
+
+③その他気づいた点など
+${evaluation.other_notes}`;
+
+  return {
+    evaluation,
+    leaderComment,
+    leaderFeedback: value('leader-feedback')
+  };
+}
+
+/**
+ * 承認・差戻しの送信（共通）
+ */
+async function submitLeaderDecision(evaluationData, progressMessage) {
+  showMessage('approval-message', progressMessage, 'success');
 
   const result = await saveLeaderEvaluation(evaluationData);
 
@@ -582,6 +644,30 @@ ${otherComments}`;
   } else {
     showMessage('approval-message', result.message, 'error');
   }
+}
+
+/**
+ * 承認処理
+ */
+async function handleApprove(projectId) {
+  const input = collectEvaluationInput();
+
+  // 承認＝評価が確定する時点なので、点数は必須
+  if (!input.evaluation.score_technical || !input.evaluation.score_attitude) {
+    showMessage('approval-message', '承認するには、技術面と対応面の評価を選択してください', 'error');
+    return;
+  }
+
+  const confirmed = confirm('この案件を承認しますか?');
+  if (!confirmed) return;
+
+  await submitLeaderDecision({
+    project_id: projectId,
+    status: 'leader_approved',
+    leader_comment: input.leaderComment,
+    leader_message: input.leaderFeedback,
+    evaluation: input.evaluation
+  }, '承認処理中...');
 }
 
 /**
@@ -598,47 +684,15 @@ async function handleReject(projectId) {
   const confirmed = confirm('この案件を差戻しますか?');
   if (!confirmed) return;
 
-  // 上長からのフィードバックを取得
-  const leaderFeedback = document.getElementById('leader-feedback')?.value || '';
+  // 差戻し時の評価は任意（入力があれば保存する）
+  const input = collectEvaluationInput();
 
-  // 評価コメントも取得（任意）
-  const editorTechnical = document.getElementById('editor-technical-comment')?.value || '';
-  const editorResponse = document.getElementById('editor-response-comment')?.value || '';
-  const educationTechnical = document.getElementById('education-technical-comment')?.value || '';
-  const educationResponse = document.getElementById('education-response-comment')?.value || '';
-  const otherComments = document.getElementById('other-comments')?.value || '';
-
-  // コメントを1つにまとめる
-  const leaderComment = `①本案件を終えて感じた編集者に必要な要素
-技術面: ${editorTechnical}
-対応面: ${editorResponse}
-
-②編集者に必要な教育内容
-技術面: ${educationTechnical}
-対応面: ${educationResponse}
-
-③その他気づいた点など
-${otherComments}`;
-
-  const evaluationData = {
+  await submitLeaderDecision({
     project_id: projectId,
     status: 'rejected',
-    leader_comment: leaderComment,
-    leader_message: leaderFeedback,
-    rejection_reason: rejectionReason
-  };
-
-  showMessage('approval-message', '差戻し処理中...', 'success');
-
-  const result = await saveLeaderEvaluation(evaluationData);
-
-  if (result.success) {
-    showMessage('approval-message', result.message, 'success');
-
-    setTimeout(() => {
-      showApprovalSearch();
-    }, 2000);
-  } else {
-    showMessage('approval-message', result.message, 'error');
-  }
+    leader_comment: input.leaderComment,
+    leader_message: input.leaderFeedback,
+    rejection_reason: rejectionReason,
+    evaluation: input.evaluation
+  }, '差戻し処理中...');
 }
