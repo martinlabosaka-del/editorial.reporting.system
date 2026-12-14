@@ -504,6 +504,20 @@ function renderAnalysisMembers() {
 // 選択中の人の案件一覧
 // ----------------------------------------
 
+/**
+ * 使用技術の ID → 名前（無効にした技術も過去の案件で使われているので含める）
+ */
+async function getAnalysisTechNames() {
+  if (analysisState.techNames) return analysisState.techNames;
+  const { data, error } = await supabase.from('technologies').select('tech_id, tech_name');
+  if (error) {
+    console.error('technologies 取得エラー:', error);
+    return {};
+  }
+  analysisState.techNames = Object.fromEntries((data || []).map(t => [t.tech_id, t.tech_name]));
+  return analysisState.techNames;
+}
+
 async function loadAnalysisProjects() {
   const el = document.getElementById('analysis-projects');
   if (!el || !analysisState.selectedUser) return;
@@ -526,10 +540,14 @@ async function loadAnalysisProjects() {
   const person = analysisState.summary.find(r => r.user_uuid === analysisState.selectedUser);
   const name = person ? person.user_name : '';
 
-  // 使用技術の内訳（メイン案件）
+  // 使用技術の内訳（メイン案件）。案件には TECH-001 などのIDで入っているので、マスタで名前に直す
+  const techNames = await getAnalysisTechNames();
   const techCount = {};
   projects.filter(p => p.involvement === 'main').forEach(p => {
-    (p.technologies || []).forEach(t => { techCount[t] = (techCount[t] || 0) + 1; });
+    (p.technologies || []).forEach(id => {
+      const t = techNames[id] || id;
+      techCount[t] = (techCount[t] || 0) + 1;
+    });
   });
   const techList = Object.entries(techCount).sort((a, b) => b[1] - a[1]);
   const techHtml = techList.length === 0 ? '' : `
