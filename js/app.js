@@ -99,6 +99,9 @@ async function restoreScreen() {
       case 'timeline':
         showTimeline();
         break;
+      case 'analysis':
+        showAnalysis();
+        break;
       default:
         showDashboard();
     }
@@ -162,7 +165,8 @@ function hideAllScreens() {
     'approval-search-screen',
     'approval-detail-screen',
     'admin-screen',
-    'timeline-screen'
+    'timeline-screen',
+    'analysis-screen'
   ];
 
   screens.forEach(screenId => {
@@ -219,11 +223,6 @@ function displayMenu(containerId) {
         action: 'showAdminScreen()'
       });
     }
-    menus.push({
-      title: '分析',
-      desc: '統計・分析（未実装）',
-      action: 'showAnalysis()'
-    });
   } else if (user.role === 'staff') {
     // 編集者：案件登録・編集・申請・フィードバック・検索・分析
     menus = [
@@ -345,12 +344,15 @@ function displayMenu(containerId) {
         action: 'showAdminScreen()'
       });
     }
-    menus.push({
-      title: '分析',
-      desc: '統計・分析（未実装）',
-      action: 'showAnalysis()'
-    });
   }
+
+
+  // 分析：全員（全員の名前と数字を全員に見せる運用）
+  menus.push({
+    title: '分析',
+    desc: '目標達成率・目標との差・メンバーの比較',
+    action: 'showAnalysis()'
+  });
 
   // メニューHTML生成
   const menuGrid = document.getElementById(containerId);
